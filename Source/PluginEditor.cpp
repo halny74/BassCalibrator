@@ -25,6 +25,16 @@ BassCalibratorAudioProcessorEditor::BassCalibratorAudioProcessorEditor (BassCali
     };
     for (int i = 1; i <= 16; ++i) channelBox.addItem ("Kanal " + juce::String (i), i);
     channelBox.setSelectedId (1);
+    inputs = juce::MidiInput::getAvailableDevices();
+    for (int i = 0; i < inputs.size(); ++i) inputBox.addItem (inputs[i].name, i + 1);
+    inputBox.setTextWhenNothingSelected ("Wejscie MIDI (z Toneksa)");
+    inputBox.onChange = [this]
+    {
+        midiIn = juce::MidiInput::openDevice (inputs[inputBox.getSelectedId() - 1].identifier, this);
+        if (midiIn != nullptr) midiIn->start();
+        status = midiIn != nullptr ? "Nasluchuje Toneksa" : "Nie mozna otworzyc wejscia MIDI";
+    };
+    addAndMakeVisible (inputBox);
     volume.setRange (0, 127, 1);
     volume.setValue (64, juce::dontSendNotification);
     volume.onValueChange = [this] { stopMatch ("Recznie"); sendVolume ((int) volume.getValue()); };
@@ -32,12 +42,28 @@ BassCalibratorAudioProcessorEditor::BassCalibratorAudioProcessorEditor (BassCali
     for (juce::Component* comp : { (juce::Component*) &midiBox, (juce::Component*) &channelBox,
                                    (juce::Component*) &volume, (juce::Component*) &matchButton })
         addAndMakeVisible (comp);
-    setSize (420, 440);
+    setSize (420, 480);
     startTimerHz (15);
+}
+
+// watek MIDI: tylko ustawia flagi, reszta w timerCallback
+void BassCalibratorAudioProcessorEditor::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
+{
+    if (m.isProgramChange()) presetChanged = true;
+    else if (m.isControllerOfType (103)) receivedVolume = m.getControllerValue();
 }
 
 void BassCalibratorAudioProcessorEditor::timerCallback()
 {
+    if (presetChanged.exchange (false))
+    {
+        stopMatch ({});
+        proc.restartMeasure();
+        status = "Nowy preset, mierze";
+    }
+    const int incoming = receivedVolume.exchange (-1);
+    if (incoming >= 0 && ! matching) volume.setValue (incoming, juce::dontSendNotification);
+
     measureButton.setButtonText (proc.isMeasuring() ? "STOP" : "START");
     if (matching) matchStep();
     matchButton.setButtonText (matching ? "PRZERWIJ" : "DOPASUJ");
@@ -123,6 +149,7 @@ void BassCalibratorAudioProcessorEditor::paint (juce::Graphics& g)
     line ("Pomiar:   " + fmt (l) + " LUFS   |   " + fmt (r) + " dBFS RMS", 85);
     line ("Wzorzec:   " + fmt (refL) + " LUFS   |   " + fmt (refR) + " dBFS RMS", 112);
     line ("Roznica RMS: " + (r > -70.0 && refR > -70.0 ? juce::String (r - refR, 1) + " dB" : juce::String ("--.-")), 139);
+    line ("Czas pomiaru: " + juce::String (proc.measureSeconds(), 1) + " s" + (proc.isMeasuring() ? "" : " (stop)"), 232);
     line (status + "   |   MODEL.VOL " + juce::String (volume.getValue() * 10.0 / 127.0, 1), 205);
     line ("Na zywo:   " + fmt (proc.liveLufs.load()) + " LUFS   |   " + fmt (proc.liveRms.load()) + " dBFS RMS", 175);
 }
@@ -135,6 +162,8 @@ void BassCalibratorAudioProcessorEditor::resized()
     matchButton.setBounds (area.removeFromBottom (44));
     area.removeFromBottom (8);
     volume.setBounds (area.removeFromBottom (30));
+    area.removeFromBottom (8);
+    inputBox.setBounds (area.removeFromBottom (28));
     area.removeFromBottom (8);
     auto midiRow = area.removeFromBottom (28);
     channelBox.setBounds (midiRow.removeFromRight (100));

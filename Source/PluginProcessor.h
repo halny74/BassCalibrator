@@ -31,6 +31,8 @@ public:
     void setStateInformation (const void*, int) override;
 
     void toggleMeasure();
+    void restartMeasure() { count = 0; resetRequest = true; measuring = true; }
+    double measureSeconds() const { return count.load() * 0.1; }
     bool isMeasuring() const { return measuring.load(); }
     double measuredLufs() const { return gated (lufsBlocks.data(), count.load(), -0.691, -10.0); }
     double measuredRms() const  { return gated (rmsBlocks.data(), count.load(), 0.0, -10.0); }

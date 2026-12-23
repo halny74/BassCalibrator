@@ -2,7 +2,8 @@
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
 
-class BassCalibratorAudioProcessorEditor : public juce::AudioProcessorEditor, private juce::Timer
+class BassCalibratorAudioProcessorEditor : public juce::AudioProcessorEditor, private juce::Timer,
+                                           private juce::MidiInputCallback
 {
 public:
     explicit BassCalibratorAudioProcessorEditor (BassCalibratorAudioProcessor&);
@@ -11,6 +12,7 @@ public:
 
 private:
     void timerCallback() override;
+    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
     BassCalibratorAudioProcessor& proc;
     void sendVolume (int value);
     void startMatch();
@@ -26,5 +28,11 @@ private:
     bool matching = false;
     double startedAt = 0, previousLufs = 0, dbPerStep = 0.3;
     int previousValue = -1, iteration = 0;
+
+    juce::ComboBox inputBox;
+    juce::Array<juce::MidiDeviceInfo> inputs;
+    std::atomic<bool> presetChanged { false };
+    std::atomic<int> receivedVolume { -1 };
+    std::unique_ptr<juce::MidiInput> midiIn; // ostatnie pole: zamykane jako pierwsze
     juce::TextButton measureButton { "START" }, refButton { "Zapisz jako wzorzec" };
 };
