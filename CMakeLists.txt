@@ -24,7 +24,7 @@ juce_add_plugin(BassCalibrator
     PLUGIN_MANUFACTURER_CODE Cust
     PLUGIN_CODE BCal
     FORMATS VST3 Standalone
-    PRODUCT_NAME "BassCalibrator"
+    PRODUCT_NAME "Tonex Volume Calibrator"
 )
 
 juce_generate_juce_header(BassCalibrator)
