@@ -7,20 +7,98 @@ BassCalibratorAudioProcessorEditor::BassCalibratorAudioProcessorEditor (BassCali
 {
     addAndMakeVisible (measureButton);
     addAndMakeVisible (refButton);
-    measureButton.onClick = [this] { proc.toggleMeasure(); };
+    measureButton.onClick = [this] { stopMatch ({}); proc.toggleMeasure(); };
     refButton.onClick = [this]
     {
+        if (matching || proc.isMeasuring()) return;
         const double l = proc.measuredLufs();
         if (l > -70.0) { proc.refLufs = (float) l; proc.refRms = (float) proc.measuredRms(); }
     };
-    setSize (420, 280);
+    devices = juce::MidiOutput::getAvailableDevices();
+    for (int i = 0; i < devices.size(); ++i) midiBox.addItem (devices[i].name, i + 1);
+    midiBox.setTextWhenNothingSelected ("Wyjscie MIDI (Tonex)");
+    midiBox.onChange = [this]
+    {
+        stopMatch ({});
+        midi = juce::MidiOutput::openDevice (devices[midiBox.getSelectedId() - 1].identifier);
+        status = midi != nullptr ? "MIDI polaczone" : "Nie mozna otworzyc MIDI";
+    };
+    for (int i = 1; i <= 16; ++i) channelBox.addItem ("Kanal " + juce::String (i), i);
+    channelBox.setSelectedId (1);
+    volume.setRange (0, 127, 1);
+    volume.setValue (64, juce::dontSendNotification);
+    volume.onValueChange = [this] { stopMatch ("Recznie"); sendVolume ((int) volume.getValue()); };
+    matchButton.onClick = [this] { matching ? stopMatch ("Przerwano") : startMatch(); };
+    for (juce::Component* comp : { (juce::Component*) &midiBox, (juce::Component*) &channelBox,
+                                   (juce::Component*) &volume, (juce::Component*) &matchButton })
+        addAndMakeVisible (comp);
+    setSize (420, 440);
     startTimerHz (15);
 }
 
 void BassCalibratorAudioProcessorEditor::timerCallback()
 {
     measureButton.setButtonText (proc.isMeasuring() ? "STOP" : "START");
+    if (matching) matchStep();
+    matchButton.setButtonText (matching ? "PRZERWIJ" : "DOPASUJ");
     repaint();
+}
+
+void BassCalibratorAudioProcessorEditor::sendVolume (int value)
+{
+    if (midi != nullptr)
+        midi->sendMessageNow (juce::MidiMessage::controllerEvent (channelBox.getSelectedId(), 103, value));
+}
+
+void BassCalibratorAudioProcessorEditor::startMatch()
+{
+    if (midi == nullptr)              { status = "Najpierw wybierz MIDI"; return; }
+    if (proc.refLufs.load() <= -70.f) { status = "Najpierw zapisz wzorzec"; return; }
+    if (proc.isMeasuring()) proc.toggleMeasure();
+    matching = true; iteration = 0; previousValue = -1; dbPerStep = 0.3;
+    volume.setValue (64, juce::dontSendNotification);
+    sendVolume (64);
+    startedAt = juce::Time::getMillisecondCounterHiRes();
+    status = "Graj rowno...";
+}
+
+void BassCalibratorAudioProcessorEditor::stopMatch (const juce::String& message)
+{
+    if (matching && proc.isMeasuring()) proc.toggleMeasure();
+    matching = false;
+    if (message.isNotEmpty()) status = message;
+}
+
+// 0.7 s na ustabilizowanie, potem 4 s pomiaru i korekta
+void BassCalibratorAudioProcessorEditor::matchStep()
+{
+    const double elapsed = juce::Time::getMillisecondCounterHiRes() - startedAt;
+    if (elapsed < 700) return;
+    if (! proc.isMeasuring()) { proc.toggleMeasure(); return; }
+    if (elapsed < 4700) return;
+
+    const double lufs = proc.measuredLufs();
+    proc.toggleMeasure();
+    startedAt = juce::Time::getMillisecondCounterHiRes();
+    if (lufs <= -50.0) { status = "Za cicho, graj dalej"; return; }
+
+    const double error = proc.refLufs.load() - lufs;
+    const int value = (int) volume.getValue();
+    if (std::abs (error) <= 1.0) return stopMatch ("Gotowe");
+    if (++iteration >= 8)        return stopMatch ("Nie trafiono, sprobuj ponownie");
+
+    // ile dB daje jeden krok CC: liczone z poprzedniej proby
+    if (previousValue >= 0 && value != previousValue)
+        dbPerStep = juce::jlimit (0.08, 1.0, (lufs - previousLufs) / (value - previousValue));
+    previousValue = value; previousLufs = lufs;
+
+    const int step = juce::jlimit (-30, 30, juce::roundToInt (error / dbPerStep));
+    const int next = juce::jlimit (0, 127, value + step);
+    if (next == value) return stopMatch ("Brak zakresu MODEL.VOL");
+
+    volume.setValue (next, juce::dontSendNotification);
+    sendVolume (next);
+    status = "Koryguje, graj dalej...";
 }
 
 void BassCalibratorAudioProcessorEditor::paint (juce::Graphics& g)
@@ -28,8 +106,9 @@ void BassCalibratorAudioProcessorEditor::paint (juce::Graphics& g)
     g.fillAll (juce::Colour (0xff1a1d24));
     const double l = proc.measuredLufs(), r = proc.measuredRms();
     const double refL = proc.refLufs.load(), refR = proc.refRms.load();
-    const bool valid = l > -70.0 && refL > -70.0;
-    const double d = l - refL;
+    const double now = proc.recentLufs.load();
+    const bool valid = now > -70.0 && refL > -70.0;
+    const double d = now - refL;
 
     g.setColour (! valid ? juce::Colours::grey
                  : std::abs (d) <= 1.0 ? juce::Colours::limegreen
@@ -44,12 +123,22 @@ void BassCalibratorAudioProcessorEditor::paint (juce::Graphics& g)
     line ("Pomiar:   " + fmt (l) + " LUFS   |   " + fmt (r) + " dBFS RMS", 85);
     line ("Wzorzec:   " + fmt (refL) + " LUFS   |   " + fmt (refR) + " dBFS RMS", 112);
     line ("Roznica RMS: " + (r > -70.0 && refR > -70.0 ? juce::String (r - refR, 1) + " dB" : juce::String ("--.-")), 139);
+    line (status + "   |   MODEL.VOL " + juce::String (volume.getValue() * 10.0 / 127.0, 1), 205);
     line ("Na zywo:   " + fmt (proc.liveLufs.load()) + " LUFS   |   " + fmt (proc.liveRms.load()) + " dBFS RMS", 175);
 }
 
 void BassCalibratorAudioProcessorEditor::resized()
 {
-    auto row = getLocalBounds().reduced (20).removeFromBottom (40);
+    auto area = getLocalBounds().reduced (20);
+    auto row = area.removeFromBottom (40);
+    area.removeFromBottom (8);
+    matchButton.setBounds (area.removeFromBottom (44));
+    area.removeFromBottom (8);
+    volume.setBounds (area.removeFromBottom (30));
+    area.removeFromBottom (8);
+    auto midiRow = area.removeFromBottom (28);
+    channelBox.setBounds (midiRow.removeFromRight (100));
+    midiBox.setBounds (midiRow.withTrimmedRight (8));
     measureButton.setBounds (row.removeFromLeft (row.getWidth() / 2 - 6));
     row.removeFromLeft (12);
     refButton.setBounds (row);

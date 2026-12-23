@@ -35,12 +35,14 @@ public:
     double measuredLufs() const { return gated (lufsBlocks.data(), count.load(), -0.691, -10.0); }
     double measuredRms() const  { return gated (rmsBlocks.data(), count.load(), 0.0, -10.0); }
 
-    std::atomic<float> liveLufs { -120.0f }, liveRms { -120.0f };
+    std::atomic<float> liveLufs { -120.0f }, liveRms { -120.0f }, recentLufs { -120.0f }; // recent = ostatnie 3 s
     std::atomic<float> refLufs { -120.0f }, refRms { -120.0f }; // -120 = brak wzorca
 
 private:
     std::array<float, maxBlocks> lufsBlocks {}, rmsBlocks {};
     std::array<double, 4> liveK {}, liveR {};
+    std::array<float, 30> recent {};
+    int recentIndex = 0;
     std::atomic<int> count { 0 };
     std::atomic<bool> measuring { false }, resetRequest { false };
     KFilter filter[2];

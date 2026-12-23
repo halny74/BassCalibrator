@@ -18,7 +18,7 @@ void BassCalibratorAudioProcessor::prepareToPlay (double fs, int)
     for (auto& f : filter) f.prepare (fs);
     blockSize = juce::roundToInt (fs * 0.1);
     filled = 0; sumK = sumR = 0;
-    liveK = {}; liveR = {};
+    liveK = {}; liveR = {}; recent = {};
 }
 
 void BassCalibratorAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -47,6 +47,10 @@ void BassCalibratorAudioProcessor::processBlock (juce::AudioBuffer<float>& buffe
         liveIndex = (liveIndex + 1) % 4;
         liveLufs = (float) toDb ((liveK[0] + liveK[1] + liveK[2] + liveK[3]) / 4, -0.691);
         liveRms  = (float) toDb ((liveR[0] + liveR[1] + liveR[2] + liveR[3]) / 4, 0.0);
+
+        recent[(size_t) recentIndex] = (float) k;
+        recentIndex = (recentIndex + 1) % 30;
+        recentLufs = (float) gated (recent.data(), 30, -0.691, -10.0);
 
         const int n = count.load();
         if (measuring && n < maxBlocks)
