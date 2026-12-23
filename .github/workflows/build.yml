@@ -9,5 +9,5 @@ jobs:
       - run: cmake --build build --config Release --parallel 3
       - uses: actions/upload-artifact@v4
         with:
-          name: BassCalibrator-windows
+          name: TonexVolCalibrator-win
           path: build/BassCalibrator_artefacts/Release/
